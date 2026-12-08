@@ -121,6 +121,7 @@ struct Drawn {
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     avatar::set_enabled(app.settings.avatars);
+    avatar::set_repo(app.active_tab().filter(|t| t.host.is_none()).map_or("", |t| t.path.as_str()));
     let Some(id) = app.active_id() else { return };
     let mut widths =
         Widths { chips: app.settings.chips_width.clamp(CHIPS_W_MIN, CHIPS_W_MAX), graph: app.settings.graph_width };

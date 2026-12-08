@@ -22,6 +22,7 @@ enum Slot {
 
 struct Job {
     email: String,
+    repo: String,
     remote: bool,
     generation: u64,
     ctx: egui::Context,
@@ -31,6 +32,8 @@ static CACHE: LazyLock<Mutex<HashMap<String, Slot>>> = LazyLock::new(|| Mutex::n
 static ENABLED: AtomicBool = AtomicBool::new(true);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static QUEUE: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
+static REPO: Mutex<String> = Mutex::new(String::new());
+static AGENTS: LazyLock<Mutex<HashMap<String, Option<ureq::Agent>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Draws an author's avatar into `rect`, as a circle: override, GitHub, Gravatar, then initials.
 pub fn paint(ui: &Ui, rect: Rect, name: &str, email: &str) {
@@ -60,6 +63,15 @@ pub fn set_enabled(enabled: bool) {
     GENERATION.fetch_add(1, Ordering::Relaxed);
     if let Ok(mut cache) = CACHE.lock() {
         cache.clear();
+    }
+}
+
+/// The repository being drawn: its avatars are fetched through its `http.proxy`, if it has one.
+pub fn set_repo(path: &str) {
+    if let Ok(mut repo) = REPO.lock()
+        && *repo != path
+    {
+        *repo = path.to_string();
     }
 }
 
@@ -100,6 +112,7 @@ fn face(ctx: &egui::Context, email: &str) -> Option<TextureId> {
     drop(cache);
     let job = Job {
         email: email.to_string(),
+        repo: REPO.lock().map(|r| r.clone()).unwrap_or_default(),
         remote: ENABLED.load(Ordering::Relaxed),
         generation: GENERATION.load(Ordering::Relaxed),
         ctx: ctx.clone(),
@@ -123,7 +136,7 @@ fn start_workers() -> Mutex<Sender<Job>> {
 fn work(receive: &Mutex<Receiver<Job>>) {
     loop {
         let Ok(job) = receive.lock().map_err(|_| ()).and_then(|r| r.recv().map_err(|_| ())) else { return };
-        let image = fetch(&job.email, job.remote).and_then(|bytes| decode(&bytes));
+        let image = fetch(&job.email, &job.repo, job.remote).and_then(|bytes| decode(&bytes));
         let slot = match image {
             Some(image) => {
                 Slot::Face(job.ctx.load_texture(format!("avatar:{}", job.email), image, TextureOptions::LINEAR))
@@ -141,7 +154,7 @@ fn work(receive: &Mutex<Receiver<Job>>) {
 }
 
 // ponytail: a network failure is cached like a 404, so an offline start keeps initials until restart.
-fn fetch(email: &str, remote: bool) -> Option<Vec<u8>> {
+fn fetch(email: &str, repo: &str, remote: bool) -> Option<Vec<u8>> {
     let local = api::call::<Media>(Request::AvatarOverride { email: email.to_string() })
         .ok()
         .and_then(|m| base64::engine::general_purpose::STANDARD.decode(m.data).ok());
@@ -149,16 +162,36 @@ fn fetch(email: &str, remote: bool) -> Option<Vec<u8>> {
         return local;
     }
     if let Some(url) = github_url(email) {
-        return get(&url);
+        return get(&url, repo);
     }
-    get(&gravatar_url(email))
+    get(&gravatar_url(email), repo)
 }
 
-fn get(url: &str) -> Option<Vec<u8>> {
-    static AGENT: LazyLock<ureq::Agent> =
-        LazyLock::new(|| ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(10))).build().into());
-    let mut response = AGENT.get(url).call().ok()?;
+fn get(url: &str, repo: &str) -> Option<Vec<u8>> {
+    let agent = agent_for(repo)?;
+    let mut response = agent.get(url).call().ok()?;
     response.body_mut().with_config().limit(4 << 20).read_to_vec().ok()
+}
+
+fn agent_for(repo: &str) -> Option<ureq::Agent> {
+    let mut agents = AGENTS.lock().ok()?;
+    agents.entry(repo.to_string()).or_insert_with(|| agent(proxy_of(repo).as_deref())).clone()
+}
+
+fn proxy_of(repo: &str) -> Option<String> {
+    if repo.is_empty() {
+        return None;
+    }
+    let proxy = crate::engine::git::git_or_none(repo, &["config", "--get", "http.proxy"])?;
+    Some(proxy.trim().to_string()).filter(|p| !p.is_empty())
+}
+
+fn agent(proxy: Option<&str>) -> Option<ureq::Agent> {
+    let mut config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(10)));
+    if let Some(proxy) = proxy {
+        config = config.proxy(Some(ureq::Proxy::new(proxy).ok()?));
+    }
+    Some(config.build().into())
 }
 
 fn github_url(email: &str) -> Option<String> {
@@ -221,6 +254,25 @@ mod tests {
         );
         assert_eq!(github_url("octo@users.noreply.github.com").as_deref(), Some("https://github.com/octo.png?size=64"));
         assert_eq!(github_url("someone@example.com"), None);
+    }
+
+    #[test]
+    fn a_proxy_that_cannot_be_read_fetches_nothing() {
+        assert!(agent(None).is_some());
+        assert!(agent(Some("bogus://127.0.0.1:1080")).is_none());
+    }
+
+    #[test]
+    fn requests_go_through_the_proxy() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a local port");
+        let proxy = format!("socks5h://{}", listener.local_addr().expect("its address"));
+        let fetching = std::thread::spawn(move || agent(Some(&proxy)).and_then(|a| a.get("http://example.invalid/").call().ok()));
+        let (mut socket, _) = listener.accept().expect("the request reaches the proxy");
+        let mut greeting = [0u8; 1];
+        std::io::Read::read_exact(&mut socket, &mut greeting).expect("a greeting");
+        assert_eq!(greeting[0], 5);
+        drop(socket);
+        assert!(fetching.join().expect("the fetch ends").is_none());
     }
 
     #[test]
