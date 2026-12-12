@@ -860,24 +860,6 @@ fn files_section(
     Frame::new().inner_margin(Margin { left: 12, right: 12, top: 12, bottom: 6 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let [modified, added, deleted, renamed] = files.counts;
-            count_chip(ui, "edit", p.amber, &format!("{modified} modified"));
-            if added > 0 {
-                count_chip(ui, "added", p.green, &format!("{added} added"));
-            }
-            if deleted > 0 {
-                count_chip(ui, "removed", p.red, &format!("{deleted} deleted"));
-            }
-            if renamed > 0 {
-                count_chip(ui, "chevronRight", p.accent, &format!("{renamed} renamed"));
-            }
-            if list.added > 0 {
-                text(ui, format!("+{}", list.added), 12.0, p.green).on_hover_text("Lines added and removed");
-            }
-            if list.removed > 0 {
-                text(ui, format!("-{}", list.removed), 12.0, p.red).on_hover_text("Lines added and removed");
-            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 for (label, tree) in [("Tree", true), ("Path", false)] {
@@ -898,6 +880,37 @@ fn files_section(
                         toggle = Some(tree);
                     }
                 }
+                ui.add_space(8.0);
+                ui.with_layout(Layout::left_to_right(Align::Center).with_main_wrap(true), |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let [modified, added, deleted, renamed] = files.counts;
+                    count_chip(ui, "edit", p.amber, &format!("{modified} modified"));
+                    if added > 0 {
+                        count_chip(ui, "added", p.green, &format!("{added} added"));
+                    }
+                    if deleted > 0 {
+                        count_chip(ui, "removed", p.red, &format!("{deleted} deleted"));
+                    }
+                    if renamed > 0 {
+                        count_chip(ui, "chevronRight", p.accent, &format!("{renamed} renamed"));
+                    }
+                    if list.added > 0 || list.removed > 0 {
+                        let mut job = LayoutJob::default();
+                        let font = FontId::proportional(12.0);
+                        if list.added > 0 {
+                            job.append(
+                                &format!("+{}", list.added),
+                                0.0,
+                                egui::TextFormat::simple(font.clone(), p.green),
+                            );
+                        }
+                        if list.removed > 0 {
+                            let gap = if list.added > 0 { 4.0 } else { 0.0 };
+                            job.append(&format!("-{}", list.removed), gap, egui::TextFormat::simple(font, p.red));
+                        }
+                        ui.add(Label::new(job).selectable(false).extend()).on_hover_text("Lines added and removed");
+                    }
+                });
             });
         });
     });
@@ -941,9 +954,11 @@ fn files_section(
 }
 
 fn count_chip(ui: &mut Ui, icon: &str, color: Color32, label: &str) {
-    icons::show(ui, icon, 12.0, color);
-    text(ui, label, 12.0, color);
-    ui.add_space(8.0);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(12.0), color);
+    let (rect, _) =
+        ui.allocate_exact_size(vec2(16.0 + galley.size().x + 8.0, galley.size().y.max(12.0)), Sense::hover());
+    icons::paint(ui, Rect::from_center_size(pos2(rect.left() + 6.0, rect.center().y), Vec2::splat(12.0)), icon, color);
+    ui.painter().galley(pos2(rect.left() + 16.0, rect.center().y - galley.size().y / 2.0), galley, color);
 }
 
 #[allow(clippy::too_many_arguments)]
