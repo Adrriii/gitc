@@ -308,12 +308,15 @@ fn remove_worktree(repo: &str, a: &OpArgs) -> Result<OpResult, String> {
         return Ok(ok(format!("removed worktree {}", w.name)));
     };
     let locked = e.contains("locked");
-    if a.force || (!locked && !e.contains("modified or untracked")) {
+    let submodules = e.contains("containing submodules");
+    if a.force || (!locked && !submodules && !e.contains("modified or untracked")) {
         return Err(e);
     }
     let note = if locked {
         let reason = if w.lock_reason.is_empty() { String::new() } else { format!(": {}", w.lock_reason) };
         format!("{} is locked{reason}.", w.name)
+    } else if submodules {
+        format!("{} contains submodules. Removing it deletes their files, uncommitted changes included.", w.name)
     } else {
         format!("{} has uncommitted changes. Removing it deletes them.", w.name)
     };
@@ -1091,6 +1094,38 @@ mod tests {
 
     fn read(dir: &Path, file: &str) -> String {
         std::fs::read_to_string(dir.join(file)).unwrap_or_default()
+    }
+
+    #[test]
+    fn remove_worktree_with_submodule_asks_first() {
+        let root = sandbox("worktree-submodule-test");
+        sh(&root, &["init", "-q", "-b", "master", "inner"]);
+        let inner = root.join("inner");
+        configure(&inner);
+        commit(&inner, "inner.txt");
+        sh(&root, &["init", "-q", "-b", "master", "outer"]);
+        let outer = root.join("outer");
+        configure(&outer);
+        commit(&outer, "outer.txt");
+        let source = inner.to_string_lossy().replace('\\', "/");
+        sh(&outer, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", &source, "inner"]);
+        sh(&outer, &["commit", "-q", "-m", "inner"]);
+        sh(&outer, &["worktree", "add", "-q", "-b", "side", "../side"]);
+        let side = root.join("side");
+        sh(&side, &["-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init"]);
+        assert!(side.join("inner").join("inner.txt").exists(), "the submodule is checked out");
+
+        let ask = OpArgs { name: "side".into(), ..op("removeWorktree", "", "") };
+        let asked = run(&outer, ask.clone());
+        assert!(!asked.ok, "refused without force");
+        assert!(asked.note.contains("contains submodules"), "says why: {}", asked.note);
+        assert!(!asked.confirm.is_empty(), "offers to go ahead");
+        assert!(side.exists(), "nothing removed yet");
+
+        let removed = run(&outer, OpArgs { force: true, ..ask });
+        assert!(removed.ok, "removed with force: {}", removed.note);
+        assert!(!side.exists(), "the directory is gone");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
