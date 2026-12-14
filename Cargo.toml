@@ -17,7 +17,7 @@ ureq = { version = "3", features = ["json", "socks-proxy"] }
 sha2 = "0.10"
 base64 = "0.22"
 notify = "8.2"
-syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
+syntect = { version = "5.3", default-features = false, features = ["default-onig"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 rusty-leveldb = "4.0.2"
 egui-winit = { version = "0.37", default-features = false, features = ["serde"] }

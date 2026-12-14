@@ -67,7 +67,7 @@ it is.
 
 ## Building from source
 
-[Rust](https://rustup.rs) stable, nothing else:
+[Rust](https://rustup.rs) stable and a C compiler (the syntax highlighter uses oniguruma):
 
 ```sh
 cargo build --release
