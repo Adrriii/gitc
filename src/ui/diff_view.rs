@@ -23,10 +23,12 @@ use super::settings::TAB_SIZES;
 use super::theme::Palette;
 use super::{App, actions, icons};
 use crate::engine::api::{self, Request};
-use crate::engine::types::{DiffTarget, FileDiff, Media, OpArgs, OpResult};
+use crate::engine::types::{DiffLine, DiffTarget, FileDiff, Media, OpArgs, OpResult};
 use highlight::Token;
 use media::{MediaKind, Pane, PaneState};
 use words::Span;
+
+const LOOKBACK: u64 = 300;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 enum Mode {
@@ -207,7 +209,7 @@ fn arrived(app: &mut App, tab: &str, seq: u64, key: Key, result: Result<Loaded, 
 /// Runs off the UI thread.
 fn prepare(diff: FileDiff, whole: Option<&FileDiff>, path: &str) -> Loaded {
     let source = whole.unwrap_or(&diff);
-    let (old, new) = (side_tokens(source, path, true), side_tokens(source, path, false));
+    let (old, new) = (side_tokens(source, &diff, path, true), side_tokens(source, &diff, path, false));
     let extra = diff
         .hunks
         .iter()
@@ -242,21 +244,37 @@ fn prepare(diff: FileDiff, whole: Option<&FileDiff>, path: &str) -> Loaded {
     Loaded { diff, extra }
 }
 
-/// Tokens by line number for one side of `diff`, each hunk's side parsed as one document.
-fn side_tokens(diff: &FileDiff, path: &str, old: bool) -> HashMap<u64, Vec<Token>> {
-    let mut out = HashMap::new();
-    let total: usize = diff.hunks.iter().flat_map(|h| &h.lines).map(|l| l.text.len() + 1).sum();
-    if total > highlight::MAX_CHARS {
-        return out;
+/// Tokens by line number for the lines of `shown` on one side of `source`, each run of consecutive lines parsed as
+/// one document starting `LOOKBACK` lines before its hunk.
+fn side_tokens(source: &FileDiff, shown: &FileDiff, path: &str, old: bool) -> HashMap<u64, Vec<Token>> {
+    let number = |l: &DiffLine| if old { l.old_no } else { l.new_no };
+    let windows: Vec<(u64, u64)> = shown
+        .hunks
+        .iter()
+        .filter_map(|h| {
+            let mut numbers = h.lines.iter().filter_map(number);
+            let first = numbers.next()?;
+            Some((first.saturating_sub(LOOKBACK), numbers.next_back().unwrap_or(first)))
+        })
+        .collect();
+    let mut docs: Vec<Vec<(u64, &str)>> = Vec::new();
+    let mut previous: Option<u64> = None;
+    for line in source.hunks.iter().flat_map(|h| &h.lines) {
+        let Some(n) = number(line).filter(|n| windows.iter().any(|(from, to)| (from..=to).contains(&n))) else {
+            continue;
+        };
+        if previous.map(|p| p + 1) != Some(n) {
+            docs.push(Vec::new());
+        }
+        if let Some(doc) = docs.last_mut() {
+            doc.push((n, line.text.as_str()));
+        }
+        previous = Some(n);
     }
-    for hunk in &diff.hunks {
-        let side: Vec<(u64, &str)> = hunk
-            .lines
-            .iter()
-            .filter_map(|l| if old { l.old_no } else { l.new_no }.map(|n| (n, l.text.as_str())))
-            .collect();
-        let texts: Vec<&str> = side.iter().map(|(_, t)| *t).collect();
-        out.extend(side.iter().map(|(n, _)| *n).zip(highlight::tokens(path, &texts)));
+    let mut out = HashMap::new();
+    for doc in docs {
+        let texts: Vec<&str> = doc.iter().map(|(_, t)| *t).collect();
+        out.extend(doc.iter().map(|(n, _)| *n).zip(highlight::tokens(path, &texts)));
     }
     out
 }
@@ -621,7 +639,7 @@ fn text_width(ui: &Ui, text: &str, size: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::types::{DiffLine, Hunk};
+    use crate::engine::types::Hunk;
 
     fn line(kind: &str, old_no: Option<u64>, new_no: Option<u64>, text: &str) -> DiffLine {
         DiffLine { kind: kind.into(), old_no, new_no, text: text.into(), no_newline: false }
@@ -642,5 +660,17 @@ mod tests {
         let loaded = prepare(diff, Some(&whole), "x.js");
         let first = loaded.extra.first().and_then(|h| h.first()).map(|e| e.syn.clone()).unwrap_or_default();
         assert_eq!(first, vec![Token { start: 0, end: "still comment".len(), syn: highlight::Syn::Comment }]);
+    }
+
+    #[test]
+    fn a_small_hunk_of_a_big_file_parses_only_the_lines_before_it() {
+        let all: Vec<DiffLine> = (1..=20_000).map(|n| line("context", Some(n), Some(n), "var a = 1;")).collect();
+        let cut = vec![line("context", Some(10_000), Some(10_000), "var a = 1;")];
+        let hunk = |lines: Vec<DiffLine>| Hunk { lines, ..Default::default() };
+        let diff = FileDiff { hunks: vec![hunk(cut)], ..Default::default() };
+        let whole = FileDiff { hunks: vec![hunk(all)], ..Default::default() };
+        let parsed = side_tokens(&whole, &diff, "x.js", false);
+        assert_eq!(parsed.len() as u64, LOOKBACK + 1);
+        assert!(parsed.get(&10_000).is_some_and(|t| !t.is_empty()));
     }
 }
