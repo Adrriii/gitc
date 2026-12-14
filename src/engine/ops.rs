@@ -5,8 +5,8 @@ use std::process::{Command, Stdio};
 use super::git::{extract_co_authors, git, git_or_none, git_with, hide_console};
 use super::paths::{in_repo, need_in_repo, safe_argument, safe_remote_url, temp_file};
 use super::refs::{read_pending, read_remotes};
-use super::types::{OpArgs, OpResult, Person, PushRefusal};
-use super::worktrees::{as_registered_here, list_worktrees};
+use super::types::{OpArgs, OpResult, Person, PushRefusal, Worktree};
+use super::worktrees::{Loan, as_registered_here, end_loan, list_worktrees, read_loan, write_loan};
 
 const CO_AUTHOR_LABEL: &str = "Co-authored-by: ";
 
@@ -14,8 +14,44 @@ const CO_AUTHOR_LABEL: &str = "Co-authored-by: ";
 ///
 /// A refusal the user can act on (a conflict, a question, a push that needs a
 /// destination or was rejected) comes back as an `OpResult`; `Err` is a plain failure.
+/// Afterwards, a branch lent by a worktree that nobody holds any more goes back to it.
 pub fn run_op(repo: &str, a: &OpArgs) -> Result<OpResult, String> {
+    let mut result = run(repo, a)?;
+    for back in give_back(repo) {
+        result.note = say(&result.note, "", &back);
+    }
+    Ok(result)
+}
+
+/// Gives every lent branch nobody has checked out any more back to the worktree that lent it,
+/// as long as that worktree still sits detached where it was left. Returns what was given back.
+pub fn give_back(repo: &str) -> Vec<String> {
+    let worktrees = list_worktrees(repo);
+    let mut given = Vec::new();
+    for w in worktrees.iter().filter(|w| !w.lent.is_empty() && !w.prunable) {
+        let Some(loan) = read_loan(repo, &w.name) else { continue };
+        if !w.detached || w.hash.as_deref() != Some(loan.at.as_str()) {
+            end_loan(repo, &w.name);
+            continue;
+        }
+        if held(&worktrees, &loan.branch) {
+            continue;
+        }
+        let back = checkout_carrying_changes(&w.path, &["checkout", &loan.branch], &loan.branch, "");
+        if back.is_ok_and(|r| r.ok) {
+            end_loan(repo, &w.name);
+            given.push(format!("gave {} back to {}", loan.branch, leaf(&w.path)));
+        }
+    }
+    given
+}
+
+fn run(repo: &str, a: &OpArgs) -> Result<OpResult, String> {
     match a.op.as_str() {
+        "checkout" if a.mode == "borrow" => {
+            let r = need_ref(&a.r#ref, "branch")?;
+            borrow_branch(repo, r, &a.name)
+        }
         "checkout" => {
             let r = need_ref(&a.r#ref, "branch")?;
             checkout_ref(repo, r, &detached_warning(repo), &a.mode)
@@ -594,6 +630,68 @@ fn checkout_ref(repo: &str, r: &str, note: &str, mode: &str) -> Result<OpResult,
     }
     git(repo, &["merge", "--ff-only", r])?;
     Ok(ok(tell(&format!("updated {name} to {r}, {}", commits(behind)))))
+}
+
+/// Checks out `branch`, which the worktree `holder` has checked out: the holder is left detached
+/// where it is and gets the branch back once nobody holds it. A branch this worktree lent to the
+/// holder is taken back instead, and the holder returns to the branch it was on before.
+fn borrow_branch(repo: &str, branch: &str, holder: &str) -> Result<OpResult, String> {
+    let worktrees = list_worktrees(repo);
+    let Some(from) = worktrees.iter().find(|w| w.name == holder && !w.current && !w.prunable) else {
+        return Err(format!("no other worktree named {holder}"));
+    };
+    if from.detached || from.branch.as_deref() != Some(branch) {
+        return Ok(refused(format!("{} no longer has {branch} checked out.", leaf(&from.path))));
+    }
+    let here = worktrees.iter().find(|w| w.current).cloned().unwrap_or_default();
+    let loan = read_loan(repo, &here.name).filter(|l| l.branch == branch && l.borrower == holder);
+
+    let back = loan.as_ref().map(|l| l.borrower_was.as_str()).filter(|b| !b.is_empty() && !held(&worktrees, b));
+    match back {
+        Some(was) => {
+            let left = checkout_carrying_changes(&from.path, &["checkout", was], was, "")?;
+            if !left.ok {
+                return Ok(refused(format!("{} could not go back to {was}: {}", leaf(&from.path), left.note)));
+            }
+        }
+        None => {
+            git(&from.path, &["checkout", "--detach"])?;
+        }
+    }
+
+    let note = match (&loan, back) {
+        (Some(_), Some(was)) => format!("took {branch} back from {}, which is on {was} again", leaf(&from.path)),
+        (Some(_), None) => format!("took {branch} back from {}, left detached", leaf(&from.path)),
+        _ => format!("brought {branch} over from {}, which gets it back once you leave it", leaf(&from.path)),
+    };
+    let switched = match checkout_carrying_changes(repo, &["checkout", branch], branch, &note) {
+        Ok(switched) => switched,
+        Err(e) => {
+            let _ = git_or_none(&from.path, &["checkout", branch]);
+            return Err(e);
+        }
+    };
+    if loan.is_some() {
+        end_loan(repo, &here.name);
+    } else {
+        let loan = Loan {
+            branch: branch.to_string(),
+            borrower: here.name.clone(),
+            borrower_was: here.branch.clone().filter(|_| !here.detached).unwrap_or_default(),
+            at: from.hash.clone().unwrap_or_default(),
+        };
+        write_loan(repo, &from.name, &loan)?;
+    }
+    Ok(switched)
+}
+
+fn held(worktrees: &[Worktree], branch: &str) -> bool {
+    worktrees.iter().any(|w| !w.detached && !w.prunable && w.branch.as_deref() == Some(branch))
+}
+
+/// The last part of a worktree's path, the name people know it by.
+fn leaf(path: &str) -> &str {
+    path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
 /// Checks out, and when git refuses over local changes, stashes them, switches and puts them back.
@@ -1281,6 +1379,46 @@ mod tests {
         sh(&repo, &["add", "f"]);
         assert!(run(&repo, op("continue", "merge", "")).ok);
         assert_eq!(sh(&repo, &["log", "-1", "--format=%B"]), "Merge branch 'feature'");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn borrow_a_branch_from_another_worktree() {
+        let root = sandbox("borrow-test");
+        sh(&root, &["init", "-q", "-b", "master", "main"]);
+        let main = root.join("main");
+        configure(&main);
+        commit(&main, "base");
+        let agent = root.join("agent");
+        sh(&main, &["worktree", "add", "-q", "-b", "topic", &agent.to_string_lossy()]);
+        let borrow = |from: &str| OpArgs { name: from.into(), ..op("checkout", "topic", "borrow") };
+        let current = |dir: &Path| sh(dir, &["branch", "--show-current"]);
+        let loaned = || read_loan(&main.to_string_lossy(), "agent");
+
+        let borrowed = run(&main, borrow("agent"));
+        assert!(borrowed.ok, "{}", borrowed.note);
+        assert_eq!((current(&main), current(&agent)), ("topic".into(), "".into()));
+        assert_eq!(loaned().map(|l| (l.branch, l.borrower_was)), Some(("topic".into(), "master".into())));
+
+        commit(&main, "on-topic");
+        let left = run(&main, op("checkout", "master", ""));
+        assert!(left.note.contains("gave topic back to agent"), "{}", left.note);
+        assert_eq!((current(&main), current(&agent)), ("master".into(), "topic".into()));
+        assert_eq!(sh(&agent, &["log", "-1", "--format=%s"]), "on-topic");
+        assert_eq!(loaned(), None);
+
+        assert!(run(&main, borrow("agent")).ok);
+        let taken = run(&agent, borrow(""));
+        assert!(taken.ok, "{}", taken.note);
+        assert_eq!((current(&main), current(&agent)), ("master".into(), "topic".into()));
+        assert_eq!(loaned(), None);
+
+        assert!(run(&main, borrow("agent")).ok);
+        sh(&agent, &["checkout", "-q", "--detach", "master"]);
+        run(&main, op("checkout", "master", ""));
+        assert_eq!(current(&agent), "");
+        assert_eq!(loaned(), None);
 
         let _ = std::fs::remove_dir_all(&root);
     }

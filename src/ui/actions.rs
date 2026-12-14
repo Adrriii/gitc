@@ -90,8 +90,9 @@ pub fn checkout_ref(app: &mut App, kind: &str, short: &str) {
         return;
     }
     if kind == "local" {
-        if let Some(w) = holder(&worktrees, short) {
-            edit_worktree(app, &w.name);
+        if let Some(w) = holder(&worktrees, short).cloned() {
+            let lent = worktrees.iter().any(|x| x.current && x.lent == short);
+            ask_holder(app, w, short, lent);
             return;
         }
     }
@@ -234,30 +235,75 @@ pub fn edit_worktree(app: &mut App, name: &str) {
         return;
     }
     app.jobs.request(Request::Worktrees { id: tab.id.clone() }, move |app, result: Result<WorktreeList, String>| {
-        let fresh = result.ok().and_then(|l| l.worktrees.into_iter().find(|x| x.name == w.name)).unwrap_or_else(|| w.clone());
+        let fresh =
+            result.ok().and_then(|l| l.worktrees.into_iter().find(|x| x.name == w.name)).unwrap_or_else(|| w.clone());
         let active = is_active(&fresh);
         if !active && !fresh.locked {
             open_with_namesakes(app, w, tab);
             return;
         }
         let label = worktree_label(&w);
-        let mut body = Vec::new();
-        if active {
-            body.push(format!(
-                "Something changed in {label} {} seconds ago. If an agent is working there, changing things underneath it will confuse it.",
-                (fresh.idle_ms + 500) / 1000
-            ));
-        }
-        if fresh.locked {
-            body.push(locked_line(&fresh));
-        }
+        let mut body = cautions(&fresh);
         body.push("Looking at its changes from this tab is always safe.".into());
-        let mut confirm = Confirm::new(format!("Open {label} for editing?"), body.join("\n\n"), "Open anyway", move |app| {
-            open_with_namesakes(app, w, tab)
-        });
+        let mut confirm =
+            Confirm::new(format!("Open {label} for editing?"), body.join("\n\n"), "Open anyway", move |app| {
+                open_with_namesakes(app, w, tab)
+            });
         confirm.tab_id = app.active_id();
         app.overlay.confirm(confirm);
     });
+}
+
+/// A branch another worktree has checked out: bring it into this one, or go and work on it there.
+fn ask_holder(app: &mut App, w: Worktree, branch: &str, lent: bool) {
+    let Some(id) = app.active_id() else { return };
+    let label = worktree_label(&w);
+    let mut body = cautions(&w);
+    let take = if lent {
+        Choice {
+            value: "borrow".into(),
+            label: format!("Take {branch} back"),
+            hint: format!("{label} goes back to the branch it was on before"),
+        }
+    } else {
+        Choice {
+            value: "borrow".into(),
+            label: format!("Bring {branch} here"),
+            hint: format!("{label} is left detached where it is, and gets {branch} back once you leave it"),
+        }
+    };
+    if lent {
+        body.insert(0, format!("This worktree lent {branch} to {label}."));
+    }
+    let open = Choice { value: "open".into(), label: format!("Open {label} for editing"), hint: String::new() };
+    let (name, branch) = (w.name.clone(), branch.to_string());
+    app.overlay.choose(Choose {
+        title: format!("{branch} is checked out in {label}"),
+        body: body.join("\n\n"),
+        options: vec![take, open],
+        on_pick: Box::new(move |app, pick| {
+            if pick == "open" {
+                return edit_worktree(app, &name);
+            }
+            run_on(app, &id, OpArgs { r#ref: branch, name, mode: "borrow".into(), ..op("checkout") });
+        }),
+    });
+}
+
+/// What to know before changing another worktree: someone working in it, or a lock.
+fn cautions(w: &Worktree) -> Vec<String> {
+    let mut lines = Vec::new();
+    if is_active(w) {
+        lines.push(format!(
+            "Something changed in {} {} seconds ago. If an agent is working there, changing things underneath it will confuse it.",
+            worktree_label(w),
+            (w.idle_ms + 500) / 1000
+        ));
+    }
+    if w.locked {
+        lines.push(locked_line(w));
+    }
+    lines
 }
 
 /// The one-line commit box on the graph's WIP row.
