@@ -746,8 +746,10 @@ fn pop_list(ui: &Ui, state: &mut State, env: &Env, origin: Pos2, cell_hovered: O
                                 let at = response.interact_pointer_pos().unwrap_or(r.left_bottom());
                                 events.push(Event::ChipMenu(at, g.action_kind, g.action_name.clone()));
                             }
-                            let act = if g.kind == GroupKind::Worktree || !g.elsewhere.is_empty() {
+                            let act = if g.kind == GroupKind::Worktree {
                                 "double-click to open that worktree"
+                            } else if !g.elsewhere.is_empty() {
+                                "double-click to bring it here or open that worktree"
                             } else {
                                 "double-click to check out"
                             };
@@ -876,7 +878,7 @@ fn resizers(
 }
 
 fn checkout(g: &RefGroup) -> Event {
-    if g.kind == GroupKind::Worktree || !g.holder.is_empty() {
+    if g.kind == GroupKind::Worktree {
         return Event::OpenWorktree(g.holder.clone());
     }
     Event::Checkout(g.action_kind, g.action_name.clone())
@@ -901,8 +903,10 @@ fn chip_tip(g: &RefGroup) -> String {
     } else {
         String::new()
     };
-    let act = if g.kind == GroupKind::Worktree || !g.elsewhere.is_empty() {
+    let act = if g.kind == GroupKind::Worktree {
         "double-click to open that worktree"
+    } else if !g.elsewhere.is_empty() {
+        "double-click to bring it here or open that worktree"
     } else {
         "double-click to check out"
     };

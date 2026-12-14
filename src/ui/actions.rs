@@ -256,9 +256,9 @@ pub fn edit_worktree(app: &mut App, name: &str) {
 
 /// A branch another worktree has checked out: bring it into this one, or go and work on it there.
 fn ask_holder(app: &mut App, w: Worktree, branch: &str, lent: bool) {
-    let Some(id) = app.active_id() else { return };
+    let Some(tab) = app.active_tab().cloned() else { return };
     let label = worktree_label(&w);
-    let mut body = cautions(&w);
+    let mut body: Vec<String> = active_line(&w).into_iter().collect();
     let take = if lent {
         Choice {
             value: "borrow".into(),
@@ -275,15 +275,15 @@ fn ask_holder(app: &mut App, w: Worktree, branch: &str, lent: bool) {
     if lent {
         body.insert(0, format!("This worktree lent {branch} to {label}."));
     }
-    let open = Choice { value: "open".into(), label: format!("Open {label} for editing"), hint: String::new() };
-    let (name, branch) = (w.name.clone(), branch.to_string());
+    let open = Choice { value: "open".into(), label: format!("Open {label}"), hint: String::new() };
+    let (id, name, branch) = (tab.id.clone(), w.name.clone(), branch.to_string());
     app.overlay.choose(Choose {
         title: format!("{branch} is checked out in {label}"),
         body: body.join("\n\n"),
         options: vec![take, open],
         on_pick: Box::new(move |app, pick| {
             if pick == "open" {
-                return edit_worktree(app, &name);
+                return open_with_namesakes(app, w, tab);
             }
             run_on(app, &id, OpArgs { r#ref: branch, name, mode: "borrow".into(), ..op("checkout") });
         }),
@@ -292,18 +292,22 @@ fn ask_holder(app: &mut App, w: Worktree, branch: &str, lent: bool) {
 
 /// What to know before changing another worktree: someone working in it, or a lock.
 fn cautions(w: &Worktree) -> Vec<String> {
-    let mut lines = Vec::new();
-    if is_active(w) {
-        lines.push(format!(
-            "Something changed in {} {} seconds ago. If an agent is working there, changing things underneath it will confuse it.",
-            worktree_label(w),
-            (w.idle_ms + 500) / 1000
-        ));
-    }
+    let mut lines: Vec<String> = active_line(w).into_iter().collect();
     if w.locked {
         lines.push(locked_line(w));
     }
     lines
+}
+
+/// Somebody, probably an agent, is working in that worktree right now.
+fn active_line(w: &Worktree) -> Option<String> {
+    is_active(w).then(|| {
+        format!(
+            "Something changed in {} {} seconds ago. If an agent is working there, changing things underneath it will confuse it.",
+            worktree_label(w),
+            (w.idle_ms + 500) / 1000
+        )
+    })
 }
 
 /// The one-line commit box on the graph's WIP row.
