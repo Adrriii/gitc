@@ -400,6 +400,7 @@ pub fn handle_local(req: Request) -> Result<Answer, String> {
         }
         R::Graph { id, limit } => {
             let tab = tab(&id)?;
+            ops::give_back(&tab.path);
             to(payload::graph_payload(&tab, if limit == 0 { DEFAULT_LIMIT } else { limit })?)
         }
         R::Submodules { id } => to(json!({ "submodules": submodules::read_submodules(&tab(&id)?.path) })),

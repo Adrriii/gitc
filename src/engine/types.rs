@@ -380,6 +380,8 @@ pub struct Worktree {
     pub pending: String,
     pub idle_ms: i64,
     pub status: Vec<WorkingFile>,
+    /// The branch this worktree handed over to another one and gets back once that one leaves it.
+    pub lent: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]

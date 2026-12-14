@@ -4,11 +4,27 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
+use serde::{Deserialize, Serialize};
+
 use super::git::{now_ms, read_status_with};
 use super::refs::{absolute, common_dir, git_dir, read_head_of, read_pending_of};
 use super::types::{WorkingFile, Worktree};
 
 const OTHER_STATUS_MS: u64 = 4000;
+const LOAN_FILE: &str = "gitc-loan";
+
+/// A branch a worktree handed over to another one, kept in the lender's admin directory.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Loan {
+    pub branch: String,
+    /// The worktree that took it, by the name `list_worktrees` gives it.
+    pub borrower: String,
+    /// The branch the borrower was on before, where it goes back when the lender takes its branch back.
+    pub borrower_was: String,
+    /// The commit the lender was left detached at: it only gets its branch back from there.
+    pub at: String,
+}
 
 struct Located {
     name: String,
@@ -44,6 +60,7 @@ pub fn list_worktrees(repo: &str) -> Vec<Worktree> {
                 pending: read_pending_of(&w.admin).kind,
                 idle_ms: if touched == 0 { -1 } else { (now - touched).max(0) },
                 status: Vec::new(),
+                lent: read_loan_at(&w.admin).map(|l| l.branch).unwrap_or_default(),
             }
         })
         .collect()
@@ -52,6 +69,23 @@ pub fn list_worktrees(repo: &str) -> Vec<Worktree> {
 /// A live worktree by the name `list_worktrees` gave it; never joins the name onto a path.
 pub fn find_worktree(repo: &str, name: &str) -> Option<Worktree> {
     list_worktrees(repo).into_iter().find(|w| w.name == name && !w.prunable)
+}
+
+/// The branch worktree `name` lent, if it lent one.
+pub fn read_loan(repo: &str, name: &str) -> Option<Loan> {
+    read_loan_at(&admin_of(repo, name)?)
+}
+
+pub fn write_loan(repo: &str, name: &str, loan: &Loan) -> Result<(), String> {
+    let admin = admin_of(repo, name).ok_or_else(|| format!("no worktree {name}"))?;
+    let text = serde_json::to_string(loan).map_err(|e| e.to_string())?;
+    fs::write(admin.join(LOAN_FILE), text).map_err(|e| format!("cannot record the loan of {}: {e}", loan.branch))
+}
+
+pub fn end_loan(repo: &str, name: &str) {
+    if let Some(admin) = admin_of(repo, name) {
+        let _ = fs::remove_file(admin.join(LOAN_FILE));
+    }
 }
 
 /// Two spellings of one directory (case-insensitive on Windows, slashes either way).
@@ -104,6 +138,14 @@ pub fn as_registered_here<T, E>(repo: &str, name: &str, act: impl FnOnce() -> Re
         let _ = fs::write(&record, format!("{before}\n"));
     }
     result
+}
+
+fn admin_of(repo: &str, name: &str) -> Option<PathBuf> {
+    locate(repo).into_iter().find(|w| w.name == name).map(|w| w.admin)
+}
+
+fn read_loan_at(admin: &Path) -> Option<Loan> {
+    serde_json::from_str(&fs::read_to_string(admin.join(LOAN_FILE)).ok()?).ok()
 }
 
 fn locate(repo: &str) -> Vec<Located> {
