@@ -50,7 +50,14 @@ fn run(repo: &str, a: &OpArgs) -> Result<OpResult, String> {
     match a.op.as_str() {
         "checkout" if a.mode == "borrow" => {
             let r = need_ref(&a.r#ref, "branch")?;
-            borrow_branch(repo, r, &a.name)
+            let Some(local) = local_of_remote(repo, r) else {
+                return borrow_branch(repo, r, &a.name);
+            };
+            let borrowed = borrow_branch(repo, local, &a.name)?;
+            if !borrowed.ok {
+                return Ok(borrowed);
+            }
+            checkout_ref(repo, r, &borrowed.note, "")
         }
         "checkout" => {
             let r = need_ref(&a.r#ref, "branch")?;
@@ -683,6 +690,14 @@ fn borrow_branch(repo: &str, branch: &str, holder: &str) -> Result<OpResult, Str
         write_loan(repo, &from.name, &loan)?;
     }
     Ok(switched)
+}
+
+fn local_of_remote<'a>(repo: &str, r: &'a str) -> Option<&'a str> {
+    if ref_exists(repo, &format!("refs/heads/{r}")) || !ref_exists(repo, &format!("refs/remotes/{r}")) {
+        return None;
+    }
+    let (_, name) = r.split_once('/')?;
+    ref_exists(repo, &format!("refs/heads/{name}")).then_some(name)
 }
 
 fn held(worktrees: &[Worktree], branch: &str) -> bool {
@@ -1415,6 +1430,23 @@ mod tests {
         assert_eq!(loaned(), None);
 
         assert!(run(&main, borrow("agent")).ok);
+        sh(&agent, &["checkout", "-q", "--detach", "master"]);
+        run(&main, op("checkout", "master", ""));
+        assert_eq!(loaned(), None);
+        sh(&agent, &["checkout", "-q", "topic"]);
+
+        let upstream = root.join("upstream");
+        sh(&root, &["clone", "-q", "--bare", &main.to_string_lossy(), "upstream"]);
+        sh(&main, &["remote", "add", "origin", &upstream.to_string_lossy()]);
+        let pusher = clone(&root, &upstream, "pusher");
+        sh(&pusher, &["checkout", "-q", "topic"]);
+        commit(&pusher, "pushed");
+        sh(&pusher, &["push", "-q", "origin", "topic"]);
+        sh(&main, &["fetch", "-q", "origin"]);
+        let remote = run(&main, OpArgs { name: "agent".into(), ..op("checkout", "origin/topic", "borrow") });
+        assert!(remote.ok, "{}", remote.note);
+        assert_eq!((current(&main), current(&agent)), ("topic".into(), "".into()));
+        assert_eq!(sh(&main, &["log", "-1", "--format=%s"]), "pushed");
         sh(&agent, &["checkout", "-q", "--detach", "master"]);
         run(&main, op("checkout", "master", ""));
         assert_eq!(current(&agent), "");

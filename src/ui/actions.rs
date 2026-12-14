@@ -89,12 +89,15 @@ pub fn checkout_ref(app: &mut App, kind: &str, short: &str) {
         }
         return;
     }
-    if kind == "local" {
-        if let Some(w) = holder(&worktrees, short).cloned() {
-            let lent = worktrees.iter().any(|x| x.current && x.lent == short);
-            ask_holder(app, w, short, lent);
-            return;
-        }
+    let local = match kind {
+        "local" => Some(short.to_string()),
+        "remote" => local_of_remote(app, short),
+        _ => None,
+    };
+    if let Some((local, w)) = local.and_then(|l| holder(&worktrees, &l).cloned().map(|w| (l, w))) {
+        let lent = worktrees.iter().any(|x| x.current && x.lent == local);
+        ask_holder(app, w, &local, short, lent);
+        return;
     }
     run_op(app, OpArgs { r#ref: short.to_string(), ..op("checkout") });
 }
@@ -255,7 +258,7 @@ pub fn edit_worktree(app: &mut App, name: &str) {
 }
 
 /// A branch another worktree has checked out: bring it into this one, or go and work on it there.
-fn ask_holder(app: &mut App, w: Worktree, branch: &str, lent: bool) {
+fn ask_holder(app: &mut App, w: Worktree, branch: &str, target: &str, lent: bool) {
     let Some(tab) = app.active_tab().cloned() else { return };
     let label = worktree_label(&w);
     let mut body: Vec<String> = active_line(&w).into_iter().collect();
@@ -276,7 +279,7 @@ fn ask_holder(app: &mut App, w: Worktree, branch: &str, lent: bool) {
         body.insert(0, format!("This worktree lent {branch} to {label}."));
     }
     let open = Choice { value: "open".into(), label: format!("Open {label}"), hint: String::new() };
-    let (id, name, branch) = (tab.id.clone(), w.name.clone(), branch.to_string());
+    let (id, name, target) = (tab.id.clone(), w.name.clone(), target.to_string());
     app.overlay.choose(Choose {
         title: format!("{branch} is checked out in {label}"),
         body: body.join("\n\n"),
@@ -285,7 +288,7 @@ fn ask_holder(app: &mut App, w: Worktree, branch: &str, lent: bool) {
             if pick == "open" {
                 return open_with_namesakes(app, w, tab);
             }
-            run_on(app, &id, OpArgs { r#ref: branch, name, mode: "borrow".into(), ..op("checkout") });
+            run_on(app, &id, OpArgs { r#ref: target, name, mode: "borrow".into(), ..op("checkout") });
         }),
     });
 }
@@ -850,6 +853,13 @@ fn remote_branch_check(remotes: Vec<String>) -> Validate {
 fn split_remote_branch(value: &str, remotes: &[String]) -> Option<(String, String)> {
     let v = value.trim();
     remotes.iter().find_map(|r| Some((r.clone(), v.strip_prefix(r.as_str())?.strip_prefix('/')?.to_string())))
+}
+
+fn local_of_remote(app: &mut App, short: &str) -> Option<String> {
+    let data = app.repo().and_then(|r| r.data.as_ref())?;
+    let remote = data.refs.iter().find(|r| r.kind == "remote" && r.short == short)?.remote.clone()?;
+    let name = short.strip_prefix(&format!("{remote}/"))?;
+    data.refs.iter().any(|r| r.kind == "local" && r.short == name).then(|| name.to_string())
 }
 
 fn remotes_of(app: &App, id: &str) -> Vec<String> {

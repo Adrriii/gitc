@@ -5,10 +5,10 @@ use eframe::egui::Pos2;
 use super::super::App;
 use super::super::dialogs::{Choice, Choose, Field, Form, MenuItem, Prompt};
 use super::{
-    AiConfig, Commit, OpArgs, Request, Submodule, chain_between, close_tab, confirm_op, edit_worktree, holder,
-    is_active, is_wip, kind_label, locked_line, op, open_submodule, prompt_op, provider_for, remote_branch_check,
-    remotes_of, run_on, save_ai, set_hidden, set_session, short, split_remote_branch, squash, validate_ref_name,
-    validate_remote_name, validate_remote_url, view_worktree, wip_worktree, worktree_label,
+    AiConfig, Commit, OpArgs, Request, Submodule, chain_between, checkout_ref, close_tab, confirm_op, edit_worktree,
+    holder, is_active, is_wip, kind_label, locked_line, op, open_submodule, prompt_op, provider_for,
+    remote_branch_check, remotes_of, run_on, save_ai, set_hidden, set_session, short, split_remote_branch, squash,
+    validate_ref_name, validate_remote_name, validate_remote_url, view_worktree, wip_worktree, worktree_label,
 };
 use crate::engine::types::Ref;
 
@@ -225,10 +225,8 @@ pub fn ref_menu(app: &mut App, pos: Pos2, r: &Ref) {
     if !is_current {
         match holding.clone() {
             None => {
-                let (i, n) = (id.clone(), name.clone());
-                items.push(MenuItem::new(format!("Checkout {name}"), move |app| {
-                    run_on(app, &i, OpArgs { r#ref: n, ..op("checkout") })
-                }));
+                let (k, n) = (r.kind.clone(), name.clone());
+                items.push(MenuItem::new(format!("Checkout {name}"), move |app| checkout_ref(app, &k, &n)));
             }
             Some(w) => {
                 let label = worktree_label(&w);
