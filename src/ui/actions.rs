@@ -261,29 +261,28 @@ pub fn edit_worktree(app: &mut App, name: &str) {
 fn ask_holder(app: &mut App, w: Worktree, branch: &str, target: &str, lent: bool) {
     let Some(tab) = app.active_tab().cloned() else { return };
     let label = worktree_label(&w);
-    let mut body: Vec<String> = active_line(&w).into_iter().collect();
-    let take = if lent {
-        Choice {
-            value: "borrow".into(),
-            label: format!("Take {branch} back"),
-            hint: format!("{label} goes back to the branch it was on before"),
-        }
+    let checkout_hint = if lent {
+        format!("{label} goes back to the branch it was on before")
     } else {
-        Choice {
-            value: "borrow".into(),
-            label: format!("Bring {branch} here"),
-            hint: format!("{label} is left detached where it is, and gets {branch} back once you leave it"),
-        }
+        format!("{label} is left detached, and gets the branch back once you leave it")
     };
-    if lent {
-        body.insert(0, format!("This worktree lent {branch} to {label}."));
-    }
-    let open = Choice { value: "open".into(), label: format!("Open {label}"), hint: String::new() };
+    let body = if lent { format!("This worktree lent it to {label}.") } else { String::new() };
+    let checkout =
+        Choice { value: "borrow".into(), label: "Checkout".into(), hint: checkout_hint, icon: "branch", primary: true };
+    let open = Choice {
+        value: "open".into(),
+        label: "Open worktree".into(),
+        hint: format!("work on the branch in {label}, in a tab of its own"),
+        icon: "worktree",
+        ..Default::default()
+    };
     let (id, name, target) = (tab.id.clone(), w.name.clone(), target.to_string());
     app.overlay.choose(Choose {
-        title: format!("{branch} is checked out in {label}"),
-        body: body.join("\n\n"),
-        options: vec![take, open],
+        title: format!("Checked out in {label}"),
+        subject: branch.to_string(),
+        body,
+        warning: active_line(&w).unwrap_or_default(),
+        options: vec![checkout, open],
         on_pick: Box::new(move |app, pick| {
             if pick == "open" {
                 return open_with_namesakes(app, w, tab);
@@ -728,17 +727,23 @@ fn ask_diverged(app: &mut App, id: &str, args: OpArgs, r: OpResult) {
     let tab = id.to_string();
     app.overlay.choose(Choose {
         title: r.confirm,
+        subject: String::new(),
         body: r.note,
+        warning: String::new(),
         options: vec![
             Choice {
                 value: "rebase".into(),
                 label: format!("Rebase my commits onto {target}"),
                 hint: "like git pull --rebase".into(),
+                icon: "branch",
+                ..Default::default()
             },
             Choice {
                 value: "reset".into(),
                 label: format!("Overwrite my branch with {target}"),
                 hint: "my local commits are dropped".into(),
+                icon: "warning",
+                ..Default::default()
             },
         ],
         on_pick: Box::new(move |app, mode| run_on(app, &tab, OpArgs { mode, ..args })),

@@ -114,14 +114,24 @@ pub fn commit_menu(app: &mut App, pos: Pos2, hash: &str) {
         let hint = if many { "one commit each".to_string() } else { format!("Revert \"{subject}\"") };
         app.overlay.choose(Choose {
             title,
+            subject: String::new(),
             body,
+            warning: String::new(),
             options: vec![
                 Choice {
                     value: "worktree".into(),
                     label: "Leave the changes unstaged".into(),
                     hint: "edit or discard first".into(),
+                    icon: "edit",
+                    ..Default::default()
                 },
-                Choice { value: "commit".into(), label: "Commit the revert now".into(), hint },
+                Choice {
+                    value: "commit".into(),
+                    label: "Commit the revert now".into(),
+                    hint,
+                    icon: "check",
+                    ..Default::default()
+                },
             ],
             on_pick: Box::new(move |app, mode| run_on(app, &i, OpArgs { shas, mode, ..op("revert") })),
         });

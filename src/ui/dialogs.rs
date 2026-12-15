@@ -2,9 +2,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align2, Color32, Id, Key, Pos2, RichText, Vec2};
+use eframe::egui::text::{LayoutJob, TextFormat};
+use eframe::egui::{self, Align2, Color32, FontId, Id, Key, Pos2, RichText, Vec2};
 
 use super::task::Task;
+use super::theme::Palette;
 use super::{App, icons};
 
 pub type Action = Box<dyn FnOnce(&mut App)>;
@@ -85,15 +87,20 @@ pub struct Confirm {
     pub on_confirm: Action,
 }
 
+#[derive(Default)]
 pub struct Choice {
     pub value: String,
     pub label: String,
     pub hint: String,
+    pub icon: &'static str,
+    pub primary: bool,
 }
 
 pub struct Choose {
     pub title: String,
+    pub subject: String,
     pub body: String,
+    pub warning: String,
     pub options: Vec<Choice>,
     pub on_pick: Box<dyn FnOnce(&mut App, String)>,
 }
@@ -448,27 +455,30 @@ fn show_choose(app: &mut App, ctx: &egui::Context) {
     let mut picked: Option<String> = None;
     let mut cancel = false;
     let modal = egui::Modal::new(Id::unique("gitc-choose")).frame(frame).show(ctx, |ui| {
-        ui.set_width(420.0);
+        ui.set_width(440.0);
         ui.label(RichText::new(&choose.title).size(15.0).color(palette.fg_bright).strong());
+        if !choose.subject.is_empty() {
+            ui.add_space(8.0);
+            subject_chip(ui, &choose.subject, &palette);
+        }
         if !choose.body.is_empty() {
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             ui.label(RichText::new(&choose.body).color(palette.fg_dim));
         }
-        ui.add_space(10.0);
+        if !choose.warning.is_empty() {
+            ui.add_space(10.0);
+            warning_box(ui, &choose.warning, &palette);
+        }
+        ui.add_space(14.0);
         for option in &choose.options {
-            let text = if option.hint.is_empty() {
-                RichText::new(&option.label).color(palette.fg_bright)
-            } else {
-                RichText::new(format!("{}\n{}", option.label, option.hint)).color(palette.fg)
-            };
-            let button = egui::Button::new(text).min_size(Vec2::new(ui.available_width(), 32.0));
-            if ui.add(button).clicked() {
+            if choice_card(ui, option, &palette).clicked() {
                 picked = Some(option.value.clone());
             }
-            ui.add_space(4.0);
+            ui.add_space(6.0);
         }
         ui.add_space(6.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let row = Vec2::new(ui.available_width(), 24.0);
+        ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button("Cancel").clicked() {
                 cancel = true;
             }
@@ -484,6 +494,83 @@ fn show_choose(app: &mut App, ctx: &egui::Context) {
     if cancel || modal.should_close() {
         app.overlay.choose = None;
     }
+}
+
+fn subject_chip(ui: &mut egui::Ui, subject: &str, palette: &Palette) {
+    let chip = egui::Frame::new()
+        .fill(palette.green_bg)
+        .stroke(egui::Stroke::new(1.0, palette.green_line))
+        .corner_radius(4.0)
+        .inner_margin(Vec2::new(8.0, 6.0));
+    chip.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_top(|ui| {
+            icons::show(ui, "branch", 14.0, palette.green);
+            let text = RichText::new(subject).monospace().color(palette.green_fg);
+            ui.add(egui::Label::new(text).wrap());
+        });
+    });
+}
+
+fn warning_box(ui: &mut egui::Ui, warning: &str, palette: &Palette) {
+    let frame = egui::Frame::new().fill(palette.amber_bg).corner_radius(4.0).inner_margin(Vec2::new(8.0, 6.0));
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_top(|ui| {
+            icons::show(ui, "warning", 14.0, palette.amber);
+            let text = RichText::new(warning).color(palette.amber_fg);
+            ui.add(egui::Label::new(text).wrap());
+        });
+    });
+}
+
+fn choice_card(ui: &mut egui::Ui, option: &Choice, palette: &Palette) -> egui::Response {
+    let width = ui.available_width();
+    let text_left = if option.icon.is_empty() { 14.0 } else { 54.0 };
+    let text = choice_text(option, palette, width - text_left - 14.0);
+    let galley = ui.painter().layout_job(text);
+    let height = (galley.size().y + 22.0).max(52.0);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
+    let colors = card_colors(option.primary, response.hovered(), palette);
+    let painter = ui.painter();
+    painter.rect(rect, 6.0, colors.fill, egui::Stroke::new(1.0, colors.stroke), egui::StrokeKind::Inside);
+    if !option.icon.is_empty() {
+        let tile = egui::Rect::from_center_size(Pos2::new(rect.left() + 28.0, rect.center().y), Vec2::splat(30.0));
+        painter.rect_filled(tile, 6.0, colors.tile);
+        icons::paint(ui, tile.shrink(7.0), option.icon, colors.icon);
+    }
+    let top = rect.center().y - galley.size().y / 2.0;
+    painter.galley(Pos2::new(rect.left() + text_left, top), galley, palette.fg);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+struct CardColors {
+    fill: Color32,
+    stroke: Color32,
+    tile: Color32,
+    icon: Color32,
+}
+
+fn card_colors(primary: bool, hovered: bool, palette: &Palette) -> CardColors {
+    if primary {
+        let stroke = if hovered { palette.accent_hover } else { palette.accent_line };
+        return CardColors { fill: palette.accent_bg, stroke, tile: palette.accent, icon: palette.accent_fg };
+    }
+    let stroke = if hovered { palette.line_hard } else { palette.line_strong };
+    CardColors { fill: palette.bg_3, stroke, tile: palette.bg_4, icon: palette.fg }
+}
+
+fn choice_text(option: &Choice, palette: &Palette, width: f32) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = width;
+    let label = TextFormat::simple(FontId::proportional(14.0), palette.fg_bright);
+    job.append(&option.label, 0.0, label);
+    if option.hint.is_empty() {
+        return job;
+    }
+    let hint = TextFormat::simple(FontId::proportional(12.0), palette.fg_dim);
+    job.append(&format!("\n{}", option.hint), 0.0, hint);
+    job
 }
 
 fn show_form(app: &mut App, ctx: &egui::Context) {
