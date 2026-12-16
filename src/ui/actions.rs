@@ -237,24 +237,7 @@ pub fn edit_worktree(app: &mut App, name: &str) {
         app.toasts.error(&format!("{} is gone from disk - it can only be pruned", worktree_label(&w)));
         return;
     }
-    app.jobs.request(Request::Worktrees { id: tab.id.clone() }, move |app, result: Result<WorktreeList, String>| {
-        let fresh =
-            result.ok().and_then(|l| l.worktrees.into_iter().find(|x| x.name == w.name)).unwrap_or_else(|| w.clone());
-        let active = is_active(&fresh);
-        if !active && !fresh.locked {
-            open_with_namesakes(app, w, tab);
-            return;
-        }
-        let label = worktree_label(&w);
-        let mut body = cautions(&fresh);
-        body.push("Looking at its changes from this tab is always safe.".into());
-        let mut confirm =
-            Confirm::new(format!("Open {label} for editing?"), body.join("\n\n"), "Open anyway", move |app| {
-                open_with_namesakes(app, w, tab)
-            });
-        confirm.tab_id = app.active_id();
-        app.overlay.confirm(confirm);
-    });
+    open_with_namesakes(app, w, tab);
 }
 
 /// A branch another worktree has checked out: bring it into this one, or go and work on it there.
@@ -290,15 +273,6 @@ fn ask_holder(app: &mut App, w: Worktree, branch: &str, target: &str, lent: bool
             run_on(app, &id, OpArgs { r#ref: target, name, mode: "borrow".into(), ..op("checkout") });
         }),
     });
-}
-
-/// What to know before changing another worktree: someone working in it, or a lock.
-fn cautions(w: &Worktree) -> Vec<String> {
-    let mut lines: Vec<String> = active_line(w).into_iter().collect();
-    if w.locked {
-        lines.push(locked_line(w));
-    }
-    lines
 }
 
 /// Somebody, probably an agent, is working in that worktree right now.
